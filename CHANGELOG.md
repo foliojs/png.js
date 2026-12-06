@@ -2,6 +2,8 @@
 
 ### Unreleased
 
+### [3.1.0] - 06-12-2026
+
 #### Fixed
 
 - Decode 16-bit grayscale, RGB, and alpha samples into 8-bit RGBA pixels in the packaged and standalone browser decoders (#13).
