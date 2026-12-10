@@ -37,6 +37,52 @@ window.PNG = (function () {
     return img;
   };
 
+  // Unpacks 1, 2 and 4-bit samples the way libpng's png_do_unpack and
+  // png_do_expand do, so copyToImageData can read one byte per sample. Rows
+  // are packed most significant bits first and padded to a byte (PNG spec
+  // 7.2), grayscale is rescaled to 8 bits (13.12) while palette indices are
+  // kept, and a grayscale color key adds an alpha byte that is 0 where the
+  // sample equals the key before rescaling (11.3.1.1).
+  let unpackPixels = function (
+    pixels,
+    { width, height, bits, colorType },
+    key,
+  ) {
+    const max = (1 << bits) - 1;
+    const scale = colorType === 0 ? 255 / max : 1;
+    const rowBytes = Math.ceil((width * bits) / 8);
+    const out = new Uint8Array(width * height * (key ? 2 : 1));
+    let o = 0;
+
+    for (let y = 0; y < height; y++) {
+      let p = y * rowBytes;
+      let shift = 8 - bits;
+      for (let x = 0; x < width; x++) {
+        const sample = (pixels[p] >> shift) & max;
+        if (shift === 0) {
+          shift = 8 - bits;
+          p++;
+        } else {
+          shift -= bits;
+        }
+
+        out[o++] = sample * scale;
+        if (key) out[o++] = sample === key[0] ? 0 : 255;
+      }
+    }
+
+    return out;
+  };
+
+  // The tRNS color key of a grayscale or truecolor image, masked to the bit
+  // depth as decoders must (PNG spec 11.3.1.1), or null without one.
+  let colorKey = function ({ bits, transparency }) {
+    const max = (1 << bits) - 1;
+    if (transparency.grayscale != null) return [transparency.grayscale & max];
+    if (transparency.rgb) return transparency.rgb.map((value) => value & max);
+    return null;
+  };
+
   class PNG {
     static load(url, canvas) {
       return new Promise((resolve, reject) => {
@@ -183,17 +229,23 @@ window.PNG = (function () {
               case 0:
                 // Greyscale. Corresponding to entries in the PLTE chunk.
                 // Grey is two bytes, range 0 .. (2 ^ bit-depth) - 1
+                // Like libpng, ignore a chunk of any other length.
                 var grey = this.read(chunkSize);
-                this.transparency.grayscale = (grey[0] << 8) | grey[1];
+                if (chunkSize === 2) {
+                  this.transparency.grayscale = (grey[0] << 8) | grey[1];
+                }
                 break;
               case 2:
                 // Truecolor. One 2-byte sample per channel, range 0 .. (2 ^ bit-depth) - 1
+                // Like libpng, ignore a chunk of any other length.
                 var rgb = this.read(chunkSize);
-                this.transparency.rgb = [
-                  (rgb[0] << 8) | rgb[1],
-                  (rgb[2] << 8) | rgb[3],
-                  (rgb[4] << 8) | rgb[5],
-                ];
+                if (chunkSize === 6) {
+                  this.transparency.rgb = [
+                    (rgb[0] << 8) | rgb[1],
+                    (rgb[2] << 8) | rgb[3],
+                    (rgb[4] << 8) | rgb[5],
+                  ];
+                }
                 break;
             }
             break;
@@ -289,10 +341,13 @@ window.PNG = (function () {
       data = new FlateStream(data);
       data = data.getBytes();
 
-      const { width, height } = this;
-      const pixelBytes = this.pixelBitlength / 8;
+      const { width, height, pixelBitlength } = this;
+      // Filtering treats sub-byte depths as one byte per pixel, and every
+      // scanline is padded to a whole byte (PNG spec 7.2, 9.2).
+      const pixelBytes = Math.max(1, pixelBitlength / 8);
+      const rowBytes = (w) => Math.ceil((pixelBitlength * w) / 8);
 
-      const pixels = new Uint8Array(width * height * pixelBytes);
+      const pixels = new Uint8Array(height * rowBytes(width));
       const { length } = data;
       let pos = 0;
 
@@ -301,7 +356,7 @@ window.PNG = (function () {
         const h = Math.ceil((height - y0) / dy);
         // An empty pass has no filter-type bytes (PNG spec 9.1).
         if (w <= 0 || h <= 0) return;
-        const scanlineLength = pixelBytes * w;
+        const scanlineLength = rowBytes(w);
         const buffer = singlePass ? pixels : new Uint8Array(scanlineLength * h);
         let row = 0;
         let c = 0;
@@ -399,7 +454,24 @@ window.PNG = (function () {
               throw new Error(`Invalid filter algorithm: ${data[pos - 1]}`);
           }
 
-          if (!singlePass) {
+          if (!singlePass && pixelBitlength < 8) {
+            // 1, 2 and 4-bit pixels share bytes, so merge each one into its
+            // bit position in the packed output row, as libpng's
+            // png_combine_row does.
+            const rowStart = (y0 + row * dy) * rowBytes(width);
+            const bufferStart = row * scanlineLength;
+            const mask = (1 << pixelBitlength) - 1;
+            for (i = 0; i < w; i++) {
+              const from = i * pixelBitlength;
+              const to = (x0 + i * dx) * pixelBitlength;
+              const value =
+                (buffer[bufferStart + Math.floor(from / 8)] >>
+                  (8 - pixelBitlength - (from & 7))) &
+                mask;
+              pixels[rowStart + Math.floor(to / 8)] |=
+                value << (8 - pixelBitlength - (to & 7));
+            }
+          } else if (!singlePass) {
             let pixelsPos = ((y0 + row * dy) * width + x0) * pixelBytes;
             let bufferPos = row * scanlineLength;
             for (i = 0; i < w; i++) {
@@ -471,6 +543,15 @@ window.PNG = (function () {
         alpha = true;
       }
 
+      // 1, 2 and 4-bit samples are unpacked first; 8 and 16-bit samples
+      // are read as they are.
+      const key = colorKey(this);
+      const packed = this.bits < 8;
+      if (packed) {
+        pixels = unpackPixels(pixels, this, key);
+        if (key) alpha = true;
+      }
+
       const data = imageData.data || imageData;
       const { length } = data;
       const input = palette || pixels;
@@ -503,6 +584,21 @@ window.PNG = (function () {
           data[i++] = alpha ? input[k] : 255;
           if (alpha) k += sampleBytes;
           j = k;
+        }
+      }
+
+      if (key && !packed) {
+        // 8 and 16-bit pixels are compared with the key's big-endian bytes in
+        // place, as libpng's png_do_expand does, stopping at the first byte
+        // that differs.
+        const keyBytes = key.flatMap((value) =>
+          sampleBytes === 2 ? [value >> 8, value & 0xff] : [value],
+        );
+        const step = keyBytes.length;
+        for (let n = 3, p = 0; n < length; n += 4, p += step) {
+          let c = 0;
+          while (c < step && pixels[p + c] === keyBytes[c]) c++;
+          if (c === step) data[n] = 0;
         }
       }
     }
