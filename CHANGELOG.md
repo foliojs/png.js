@@ -2,6 +2,11 @@
 
 ### Unreleased
 
+#### Fixed
+
+- Decode every palette entry of indexed images that have no `tRNS` chunk. The last quarter of the palette decoded as transparent black.
+- Pad `transparency.indexed` with opaque entries to 256 entries instead of 255, as libpng does, so palette index 255 of a 256-color image is no longer decoded as transparent (#16).
+
 ### [3.1.0] - 06-12-2026
 
 #### Fixed
