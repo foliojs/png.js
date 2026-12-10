@@ -6868,6 +6868,7 @@ Object {
       255,
       255,
       255,
+      255,
     ],
   },
   "width": 32,
@@ -8808,6 +8809,7 @@ Object {
   "transparency": Object {
     "indexed": Array [
       0,
+      255,
       255,
       255,
       255,
