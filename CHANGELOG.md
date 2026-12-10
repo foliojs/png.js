@@ -2,6 +2,12 @@
 
 ### Unreleased
 
+#### Fixed
+
+- Decode 1, 2 and 4-bit grayscale and indexed images into RGBA pixels with `decode()` in the packaged and standalone browser decoders. Their packed samples were read as whole bytes and grayscale was not rescaled to 8 bits, so `decode()` returned wrong colors, and `decodePixels()` scrambled Adam7 interlaced ones.
+- Apply the `tRNS` color key of grayscale and truecolor images in `decode()`. Pixels that match the key are now transparent instead of opaque, and 16-bit images are matched on the full 16-bit sample.
+- Ignore a `tRNS` chunk of the wrong length on grayscale and truecolor images, as libpng does, instead of reading a color key from missing bytes.
+
 ### [3.1.0] - 06-12-2026
 
 #### Fixed

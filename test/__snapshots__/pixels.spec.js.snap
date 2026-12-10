@@ -143,12 +143,14 @@ Uint8Array [
   85,
   170,
   85,
+  170,
 ]
 `;
 
 exports[`pixels > browser > grayscale-4bit-1x2.png 1`] = `
 Uint8Array [
   160,
+  176,
 ]
 `;
 

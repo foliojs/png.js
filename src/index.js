@@ -134,16 +134,26 @@ function decodePixelsData(meta, data) {
         unfilterRow(filter, rowBytes, cur, prev);
 
         let pixelsPos = ((y0 + row * dy) * width + x0) * pixelBytes;
-        if (
-          dx === 1 &&
-          Number.isInteger(pixelsPos) &&
-          pixelsPos + rowBytes <= pixels.length
-        ) {
+        if (pixelBitlength < 8) {
+          // 1, 2 and 4-bit pixels share bytes, so merge each one into its
+          // bit position in the packed output row, as libpng's
+          // png_combine_row does.
+          const rowStart = (y0 + row * dy) * fullRowBytes;
+          const mask = (1 << pixelBitlength) - 1;
+          for (let i = 0; i < w; i++) {
+            const from = i * pixelBitlength;
+            const to = (x0 + i * dx) * pixelBitlength;
+            const value =
+              (cur[Math.floor(from / 8)] >> (8 - pixelBitlength - (from & 7))) &
+              mask;
+            pixels[rowStart + Math.floor(to / 8)] |=
+              value << (8 - pixelBitlength - (to & 7));
+          }
+        } else if (dx === 1 && pixelsPos + rowBytes <= pixels.length) {
           pixels.set(cur, pixelsPos);
         } else {
-          // Element writes tolerate fractional or out-of-range
-          // positions (sub-byte interlaced images can't be merged
-          // byte-addressably); they drop silently instead of throwing.
+          // Element writes drop out-of-range positions silently instead
+          // of throwing.
           let bufferPos = 0;
           for (let i = 0; i < w; i++) {
             for (let j = 0; j < pixelBytes; j++)
@@ -195,6 +205,48 @@ function latin1(bytes) {
     result += String.fromCharCode.apply(String, bytes.slice(i, i + 0x8000));
   }
   return result;
+}
+
+// Unpacks 1, 2 and 4-bit samples the way libpng's png_do_unpack and
+// png_do_expand do, so copyToImageData can read one byte per sample. Rows
+// are packed most significant bits first and padded to a byte (PNG spec
+// 7.2), grayscale is rescaled to 8 bits (13.12) while palette indices are
+// kept, and a grayscale color key adds an alpha byte that is 0 where the
+// sample equals the key before rescaling (11.3.1.1).
+function unpackPixels(pixels, { width, height, bits, colorType }, key) {
+  const max = (1 << bits) - 1;
+  const scale = colorType === 0 ? 255 / max : 1;
+  const rowBytes = Math.ceil((width * bits) / 8);
+  const out = new Uint8Array(width * height * (key ? 2 : 1));
+  let o = 0;
+
+  for (let y = 0; y < height; y++) {
+    let p = y * rowBytes;
+    let shift = 8 - bits;
+    for (let x = 0; x < width; x++) {
+      const sample = (pixels[p] >> shift) & max;
+      if (shift === 0) {
+        shift = 8 - bits;
+        p++;
+      } else {
+        shift -= bits;
+      }
+
+      out[o++] = sample * scale;
+      if (key) out[o++] = sample === key[0] ? 0 : 255;
+    }
+  }
+
+  return out;
+}
+
+// The tRNS color key of a grayscale or truecolor image, masked to the bit
+// depth as decoders must (PNG spec 11.3.1.1), or null without one.
+function colorKey({ bits, transparency }) {
+  const max = (1 << bits) - 1;
+  if (transparency.grayscale != null) return [transparency.grayscale & max];
+  if (transparency.rgb) return transparency.rgb.map((value) => value & max);
+  return null;
 }
 
 class PNG {
@@ -312,17 +364,23 @@ class PNG {
             case 0:
               // Greyscale. Corresponding to entries in the PLTE chunk.
               // Grey is two bytes, range 0 .. (2 ^ bit-depth) - 1
+              // Like libpng, ignore a chunk of any other length.
               var grey = this.read(chunkSize);
-              this.transparency.grayscale = (grey[0] << 8) | grey[1];
+              if (chunkSize === 2) {
+                this.transparency.grayscale = (grey[0] << 8) | grey[1];
+              }
               break;
             case 2:
               // Truecolor. One 2-byte sample per channel, range 0 .. (2 ^ bit-depth) - 1
+              // Like libpng, ignore a chunk of any other length.
               var rgb = this.read(chunkSize);
-              this.transparency.rgb = [
-                (rgb[0] << 8) | rgb[1],
-                (rgb[2] << 8) | rgb[3],
-                (rgb[4] << 8) | rgb[5],
-              ];
+              if (chunkSize === 6) {
+                this.transparency.rgb = [
+                  (rgb[0] << 8) | rgb[1],
+                  (rgb[2] << 8) | rgb[3],
+                  (rgb[4] << 8) | rgb[5],
+                ];
+              }
               break;
           }
           break;
@@ -470,6 +528,15 @@ class PNG {
       alpha = true;
     }
 
+    // 1, 2 and 4-bit samples are unpacked first; 8 and 16-bit samples
+    // are read as they are.
+    const key = colorKey(this);
+    const packed = this.bits < 8;
+    if (packed) {
+      pixels = unpackPixels(pixels, this, key);
+      if (key) alpha = true;
+    }
+
     const data = imageData.data || imageData;
     const { length } = data;
     const input = palette || pixels;
@@ -502,6 +569,21 @@ class PNG {
         data[i++] = alpha ? input[k] : 255;
         if (alpha) k += sampleBytes;
         j = k;
+      }
+    }
+
+    if (key && !packed) {
+      // 8 and 16-bit pixels are compared with the key's big-endian bytes in
+      // place, as libpng's png_do_expand does, stopping at the first byte
+      // that differs.
+      const keyBytes = key.flatMap((value) =>
+        sampleBytes === 2 ? [value >> 8, value & 0xff] : [value],
+      );
+      const step = keyBytes.length;
+      for (let n = 3, p = 0; n < length; n += 4, p += step) {
+        let c = 0;
+        while (c < step && pixels[p + c] === keyBytes[c]) c++;
+        if (c === step) data[n] = 0;
       }
     }
   }
