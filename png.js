@@ -170,10 +170,10 @@ window.PNG = (function () {
               case 3:
                 // Indexed color, RGB. Each byte in this chunk is an alpha for
                 // the palette index in the PLTE ("palette") chunk up until the
-                // last non-opaque entry. Set up an array, stretching over all
-                // palette entries which will be 0 (opaque) or 1 (transparent).
+                // last non-opaque entry. Like libpng, keep an alpha for all 256
+                // possible indices, where omitted entries are opaque (255).
                 this.transparency.indexed = this.read(chunkSize);
-                var short = 255 - this.transparency.indexed.length;
+                var short = 256 - this.transparency.indexed.length;
                 if (short > 0) {
                   for (i = 0; i < short; i++) {
                     this.transparency.indexed.push(255);
@@ -442,7 +442,8 @@ window.PNG = (function () {
       const { palette } = this;
       const { length } = palette;
       const transparency = this.transparency.indexed || [];
-      const ret = new Uint8Array((transparency.length || 0) + length);
+      // One RGBA entry per RGB palette entry, with or without tRNS.
+      const ret = new Uint8Array(Math.ceil(length / 3) * 4);
       let pos = 0;
       let c = 0;
 
