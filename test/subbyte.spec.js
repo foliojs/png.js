@@ -235,6 +235,25 @@ describe.each([
   });
 
   test.each([1, 2, 4])(
+    'decodes %s-bit indices past the palette as opaque black',
+    async (bitDepth) => {
+      const entries = (1 << bitDepth) - 1;
+      const palette = Array.from({ length: entries }, (_, i) => [i, 100, 7]);
+      const image = pattern(bitDepth);
+      const png = new Ctor(
+        makeImage({ image, bitDepth, colorType: 3, palette }),
+      );
+      expect(Array.from(await png.decode())).toEqual(
+        image
+          .flat()
+          .flatMap((i) =>
+            i < entries ? [...palette[i], 255] : [0, 0, 0, 255],
+          ),
+      );
+    },
+  );
+
+  test.each([1, 2, 4])(
     'decodes %s-bit Adam7 interlaced grayscale',
     async (bitDepth) => {
       const image = pattern(bitDepth);

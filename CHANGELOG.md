@@ -9,6 +9,8 @@
 - Ignore a `tRNS` chunk of the wrong length on grayscale and truecolor images, as libpng does, instead of reading a color key from missing bytes.
 - Decode every palette entry of indexed images that have no `tRNS` chunk. The last quarter of the palette decoded as transparent black.
 - Pad `transparency.indexed` with opaque entries to 256 entries instead of 255, as libpng does, so palette index 255 of a 256-color image is no longer decoded as transparent (#16).
+- Decode a palette index past the last `PLTE` entry as opaque black, as libpng does and the PNG specification requires. `decode()` returned transparent black for it.
+- Ignore a `tRNS` chunk with more entries than the palette on indexed images, as libpng does, instead of applying its alphas.
 
 ### [3.1.0] - 06-12-2026
 
