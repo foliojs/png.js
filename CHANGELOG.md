@@ -10,6 +10,7 @@
 - Decode every palette entry of indexed images that have no `tRNS` chunk. The last quarter of the palette decoded as transparent black.
 - Pad `transparency.indexed` with opaque entries to 256 entries instead of 255, as libpng does, so palette index 255 of a 256-color image is no longer decoded as transparent (#16).
 - Decode APNG frames that are smaller than the image in the standalone browser decoder. Their data was unfiltered at the image size instead of the frame's `fcTL` size, so `decodeFrames()` returned garbage pixels or failed with `Invalid filter algorithm`.
+- Decode the static image of APNGs whose first frame is the static image in the standalone browser decoder. Its `IDAT` data was only kept as the first frame, so `imgData` was empty, `decode()` returned a blank image and `decodePixels()` an empty array.
 
 ### [3.1.0] - 06-12-2026
 
