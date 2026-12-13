@@ -330,7 +330,8 @@ window.PNG = (function () {
       return b1 | b2;
     }
 
-    decodePixels(data) {
+    // APNG frames are decoded at their own fcTL size (PNG spec 11.3.6.3).
+    decodePixels(data, width = this.width, height = this.height) {
       if (data == null) {
         data = this.imgData;
       }
@@ -341,7 +342,7 @@ window.PNG = (function () {
       data = new FlateStream(data);
       data = data.getBytes();
 
-      const { width, height, pixelBitlength } = this;
+      const { pixelBitlength } = this;
       // Filtering treats sub-byte depths as one byte per pixel, and every
       // scanline is padded to a whole byte (PNG spec 7.2, 9.2).
       const pixelBytes = Math.max(1, pixelBitlength / 8);
@@ -530,7 +531,12 @@ window.PNG = (function () {
       return ret;
     }
 
-    copyToImageData(imageData, pixels) {
+    copyToImageData(
+      imageData,
+      pixels,
+      width = this.width,
+      height = this.height,
+    ) {
       let j, k;
       let { colors } = this;
       let palette = null;
@@ -548,7 +554,8 @@ window.PNG = (function () {
       const key = colorKey(this);
       const packed = this.bits < 8;
       if (packed) {
-        pixels = unpackPixels(pixels, this, key);
+        const { bits, colorType } = this;
+        pixels = unpackPixels(pixels, { width, height, bits, colorType }, key);
         if (key) alpha = true;
       }
 
@@ -617,9 +624,13 @@ window.PNG = (function () {
       for (let i = 0; i < this.animation.frames.length; i++) {
         const frame = this.animation.frames[i];
         const imageData = ctx.createImageData(frame.width, frame.height);
-        const pixels = this.decodePixels(new Uint8Array(frame.data));
+        const pixels = this.decodePixels(
+          new Uint8Array(frame.data),
+          frame.width,
+          frame.height,
+        );
 
-        this.copyToImageData(imageData, pixels);
+        this.copyToImageData(imageData, pixels, frame.width, frame.height);
         frame.imageData = imageData;
         frame.image = makeImage(imageData);
       }
