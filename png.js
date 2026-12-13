@@ -200,6 +200,10 @@ window.PNG = (function () {
             if (section === 'fdAT') {
               this.pos += 4; // skip sequence number
               chunkSize -= 4;
+            } else if (frame) {
+              // IDAT always holds the static image. An fcTL before it makes
+              // that image the first frame too (PNG spec 4.9.1).
+              frame.data = this.imgData;
             }
 
             data = (frame && frame.data) || this.imgData;

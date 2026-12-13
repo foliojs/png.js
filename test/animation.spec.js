@@ -1,6 +1,7 @@
 import fs from 'fs';
 import { runInNewContext } from 'node:vm';
 import { deflateSync } from 'zlib';
+import PNGNode from '../lib/png-js.cjs';
 
 // decodeFrames() turns every frame into an image through a scratch 2D
 // canvas, which jsdom does not provide, so load the standalone browser build
@@ -72,9 +73,10 @@ function packImage(image, bitDepth, interlace) {
   return Buffer.from(rows.flat());
 }
 
-// Builds an APNG whose first frame is the default image and whose other
-// frames are stored in fdAT chunks at their own size and offset (PNG spec
-// 11.3.6).
+// Builds an APNG whose frames after the first are stored in fdAT chunks at
+// their own size and offset (PNG spec 11.3.6). The static image in IDAT is
+// the first frame, or a separate staticImage that is not part of the
+// animation (4.9.1), and its data is split over idatChunks IDAT chunks.
 function makeApng({
   bitDepth = 8,
   colorType = 6,
@@ -82,6 +84,8 @@ function makeApng({
   palette,
   alpha,
   frames,
+  staticImage,
+  idatChunks = 1,
 }) {
   // CRC values are zeros: the decoder validates lengths, not checksums.
   const chunk = (type, payload) => {
@@ -92,9 +96,18 @@ function makeApng({
     return out;
   };
 
+  const idat = (image) => {
+    const data = deflateSync(packImage(image, bitDepth, interlace));
+    const size = Math.ceil(data.length / idatChunks);
+    return Array.from({ length: idatChunks }, (_, i) =>
+      chunk('IDAT', data.subarray(i * size, (i + 1) * size)),
+    );
+  };
+
+  const size = staticImage || frames[0].image;
   const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(frames[0].image[0].length, 0);
-  ihdr.writeUInt32BE(frames[0].image.length, 4);
+  ihdr.writeUInt32BE(size[0].length, 0);
+  ihdr.writeUInt32BE(size.length, 4);
   ihdr[8] = bitDepth;
   ihdr[9] = colorType;
   ihdr[12] = interlace;
@@ -110,8 +123,8 @@ function makeApng({
     fctl.writeUInt32BE(image.length, 8);
     fctl.writeUInt32BE(x, 12);
     fctl.writeUInt32BE(y, 16);
+    if (i === 0 && !staticImage) return [chunk('fcTL', fctl), ...idat(image)];
     const data = deflateSync(packImage(image, bitDepth, interlace));
-    if (i === 0) return [chunk('fcTL', fctl), chunk('IDAT', data)];
     const fdat = Buffer.alloc(4 + data.length);
     fdat.writeUInt32BE(sequence++, 0);
     data.copy(fdat, 4);
@@ -124,6 +137,7 @@ function makeApng({
     chunk('acTL', actl),
     ...(palette ? [chunk('PLTE', Buffer.from(palette.flat()))] : []),
     ...(alpha ? [chunk('tRNS', Buffer.from(alpha))] : []),
+    ...(staticImage ? idat(staticImage) : []),
     ...frameChunks,
     chunk('IEND', Buffer.alloc(0)),
   ]);
@@ -204,6 +218,72 @@ describe('standalone browser APNG frames', () => {
           .flat(2)
           .flatMap((v) => [v * 17, v * 17, v * 17, v === 6 ? 0 : 255]),
       ),
+    );
+  });
+
+  test.each([
+    [0, 1],
+    [1, 1],
+    [0, 3],
+    [1, 3],
+  ])(
+    'decodes the static image that is also the first frame (interlace %s, %s IDAT chunks)',
+    (interlace, idatChunks) => {
+      const frames = [
+        { image: makeImage(10, 9, rgba(0)) },
+        { image: makeImage(4, 3, rgba(50)), x: 5, y: 2 },
+      ];
+      const png = new StandalonePNG(
+        makeApng({ interlace, idatChunks, frames }),
+      );
+      const pixels = frames[0].image.flat(2);
+      expect(Array.from(png.decode())).toEqual(pixels);
+      expect(Array.from(png.decodePixels())).toEqual(pixels);
+      png.decodeFrames({ createImageData });
+      expect(
+        png.animation.frames.map((frame) => Array.from(frame.imageData.data)),
+      ).toEqual(frames.map(({ image }) => image.flat(2)));
+    },
+  );
+
+  test.each([
+    [0, 1],
+    [1, 1],
+    [0, 3],
+    [1, 3],
+  ])(
+    'decodes the static image that is not part of the animation (interlace %s, %s IDAT chunks)',
+    (interlace, idatChunks) => {
+      const staticImage = makeImage(10, 9, rgba(70));
+      const frames = [
+        { image: makeImage(10, 9, rgba(0)) },
+        { image: makeImage(4, 3, rgba(50)), x: 5, y: 2 },
+      ];
+      const png = new StandalonePNG(
+        makeApng({ interlace, idatChunks, frames, staticImage }),
+      );
+      expect(Array.from(png.decode())).toEqual(staticImage.flat(2));
+      expect(Array.from(png.decodePixels())).toEqual(staticImage.flat(2));
+      png.decodeFrames({ createImageData });
+      expect(
+        png.animation.frames.map((frame) => Array.from(frame.imageData.data)),
+      ).toEqual(frames.map(({ image }) => image.flat(2)));
+    },
+  );
+
+  test('decodes the static image of test/images/animated.png like the packaged decoder', async () => {
+    const buffer = fs.readFileSync('test/images/animated.png');
+    const png = new StandalonePNG(buffer);
+    const packaged = new PNGNode(buffer);
+    expect(Array.from(png.decodePixels())).toEqual(
+      Array.from(await packaged.decodePixels()),
+    );
+    expect(Array.from(png.decode())).toEqual(
+      Array.from(await packaged.decode()),
+    );
+    png.decodeFrames({ createImageData });
+    expect(Array.from(png.animation.frames[0].imageData.data)).toEqual(
+      Array.from(png.decode()),
     );
   });
 });
