@@ -3,22 +3,51 @@ import { runInNewContext } from 'node:vm';
 import { deflateSync } from 'zlib';
 import PNGNode from '../lib/png-js.cjs';
 
+const createImageData = (width, height) => ({
+  width,
+  height,
+  data: new Uint8ClampedArray(width * height * 4),
+});
+
+// A canvas element with a 300x150 bitmap by default. Setting its width or
+// height resizes the bitmap and clears it to transparent black, while its 2D
+// context has no width or height of its own (HTML 4.12.5). toDataURL() hands
+// out the bitmap as ImageData, which drawImage() in makeContext() reads.
+function makeCanvas() {
+  let width = 300;
+  let height = 150;
+  let bitmap = makeContext(width, height);
+  const context = {
+    clearRect: (...args) => bitmap.clearRect(...args),
+    putImageData: (...args) => bitmap.putImageData(...args),
+  };
+  return {
+    get width() {
+      return width;
+    },
+    set width(value) {
+      width = value;
+      bitmap = makeContext(width, height);
+    },
+    get height() {
+      return height;
+    },
+    set height(value) {
+      height = value;
+      bitmap = makeContext(width, height);
+    },
+    getContext: () => context,
+    toDataURL: () => ({ width, height, data: bitmap.data.slice() }),
+  };
+}
+
 // decodeFrames() turns every frame into an image through a scratch 2D
 // canvas, which jsdom does not provide, so load the standalone browser build
-// with a stub canvas instead of the global PNG. The stub hands the frame's
-// ImageData to its image in place of a data URL.
+// with a stub canvas instead of the global PNG. The stub's images hold the
+// canvas bitmap in place of a data URL.
 function loadStandalone() {
-  let scratch;
   const context = {
-    document: {
-      createElement: () => ({
-        getContext: () => ({
-          clearRect() {},
-          putImageData: (imageData) => (scratch = imageData),
-        }),
-        toDataURL: () => scratch,
-      }),
-    },
+    document: { createElement: makeCanvas },
     Image: class {},
   };
   context.window = context;
@@ -29,12 +58,6 @@ function loadStandalone() {
 }
 
 const StandalonePNG = loadStandalone();
-
-const createImageData = (width, height) => ({
-  width,
-  height,
-  data: new Uint8ClampedArray(width * height * 4),
-});
 
 function decodeFrames(buffer) {
   const png = new StandalonePNG(buffer);
@@ -211,6 +234,23 @@ describe('standalone browser APNG frames', () => {
       );
     },
   );
+
+  test('makes each frame image the size of its frame', () => {
+    const frames = [
+      { image: makeImage(301, 151, () => [0, 0, 0, 255]) },
+      { image: makeImage(4, 3, rgba(50)), x: 5, y: 2 },
+      { image: makeImage(7, 6, rgba(100)), x: 1, y: 3 },
+      { image: makeImage(1, 1, rgba(150)), x: 9, y: 8 },
+    ];
+    const png = new StandalonePNG(makeApng({ frames }));
+    png.decodeFrames({ createImageData });
+    expect(
+      png.animation.frames.map(({ image }) => [
+        image.src.width,
+        image.src.height,
+      ]),
+    ).toEqual(frames.map(({ image }) => [image[0].length, image.length]));
+  });
 
   test('applies the color key to 4-bit grayscale frames smaller than the image', () => {
     const alpha = [0, 6]; // Gray 6 is transparent.
@@ -483,5 +523,26 @@ describe('standalone browser APNG rendering', () => {
     [0, 1, 2].forEach((i) => png.renderFrame(ctx, i));
     png.renderFrame(ctx, 4);
     expect(Array.from(ctx.data)).toEqual([blue, blue].flat());
+  });
+
+  test('draws a frame without the pixels of a larger frame before it', () => {
+    const frames = [
+      { image: [[red, red, red]], dispose: APNG_DISPOSE_OP_BACKGROUND },
+      { image: [[green]], blend: APNG_BLEND_OP_OVER },
+    ];
+    expect(renderFrames(makeApng({ frames }))).toEqual(
+      twoPlays([[red, red, red].flat(), [green, clear, clear].flat()]),
+    );
+  });
+
+  test.each([
+    [301, 1],
+    [1, 151],
+  ])('draws a %sx%s frame in full', (width, height) => {
+    const pixel = (x, y) => [x & 255, y & 255, (x + y) & 255, 255];
+    const frames = [{ image: makeImage(width, height, pixel) }];
+    expect(renderFrames(makeApng({ frames }))).toEqual(
+      twoPlays([frames[0].image.flat(2)]),
+    );
   });
 });

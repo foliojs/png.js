@@ -12,6 +12,7 @@
 - Decode APNG frames that are smaller than the image in the standalone browser decoder. Their data was unfiltered at the image size instead of the frame's `fcTL` size, so `decodeFrames()` returned garbage pixels or failed with `Invalid filter algorithm`.
 - Decode the static image of APNGs whose first frame is the static image in the standalone browser decoder. Its `IDAT` data was only kept as the first frame, so `imgData` was empty, `decode()` returned a blank image and `decodePixels()` an empty array.
 - Revert frames with `APNG_DISPOSE_OP_PREVIOUS` to the canvas as it was before the frame in the standalone browser decoder, and clear them when they are the first frame. `renderFrame()` put the frame's own pixels back, so the frame stayed on the canvas.
+- Draw APNG frames at their own size in the standalone browser decoder. `decodeFrames()` set the width and height of its scratch canvas on the 2D context instead of the canvas, so every frame image was 300x150: frames larger than that were cut off, and smaller frames drew pixels of the larger frames before them onto the canvas.
 - Decode a palette index past the last `PLTE` entry as opaque black, as libpng does and the PNG specification requires. `decode()` returned transparent black for it.
 - Ignore a `tRNS` chunk with more entries than the palette on indexed images, as libpng does, instead of applying its alphas.
 

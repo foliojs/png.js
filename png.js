@@ -30,8 +30,8 @@ window.PNG = (function () {
   let scratchCanvas = document.createElement('canvas');
   let scratchCtx = scratchCanvas.getContext('2d');
   let makeImage = function (imageData) {
-    scratchCtx.width = imageData.width;
-    scratchCtx.height = imageData.height;
+    scratchCanvas.width = imageData.width;
+    scratchCanvas.height = imageData.height;
     scratchCtx.clearRect(0, 0, imageData.width, imageData.height);
     scratchCtx.putImageData(imageData, 0, 0);
 
