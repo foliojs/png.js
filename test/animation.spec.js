@@ -5,13 +5,18 @@ import PNGNode from '../lib/png-js.cjs';
 
 // decodeFrames() turns every frame into an image through a scratch 2D
 // canvas, which jsdom does not provide, so load the standalone browser build
-// with a stub canvas instead of the global PNG.
+// with a stub canvas instead of the global PNG. The stub hands the frame's
+// ImageData to its image in place of a data URL.
 function loadStandalone() {
+  let scratch;
   const context = {
     document: {
       createElement: () => ({
-        getContext: () => ({ clearRect() {}, putImageData() {} }),
-        toDataURL: () => 'data:,',
+        getContext: () => ({
+          clearRect() {},
+          putImageData: (imageData) => (scratch = imageData),
+        }),
+        toDataURL: () => scratch,
       }),
     },
     Image: class {},
@@ -74,9 +79,10 @@ function packImage(image, bitDepth, interlace) {
 }
 
 // Builds an APNG whose frames after the first are stored in fdAT chunks at
-// their own size and offset (PNG spec 11.3.6). The static image in IDAT is
-// the first frame, or a separate staticImage that is not part of the
-// animation (4.9.1), and its data is split over idatChunks IDAT chunks.
+// their own size, offset, dispose_op and blend_op (PNG spec 11.3.6). The
+// static image in IDAT is the first frame, or a separate staticImage that is
+// not part of the animation (4.9.1), and its data is split over idatChunks
+// IDAT chunks.
 function makeApng({
   bitDepth = 8,
   colorType = 6,
@@ -116,13 +122,16 @@ function makeApng({
   actl.writeUInt32BE(frames.length, 0);
 
   let sequence = 0;
-  const frameChunks = frames.flatMap(({ image, x = 0, y = 0 }, i) => {
+  const frameChunks = frames.flatMap((frame, i) => {
+    const { image, x = 0, y = 0, dispose = 0, blend = 0 } = frame;
     const fctl = Buffer.alloc(26);
     fctl.writeUInt32BE(sequence++, 0);
     fctl.writeUInt32BE(image[0].length, 4);
     fctl.writeUInt32BE(image.length, 8);
     fctl.writeUInt32BE(x, 12);
     fctl.writeUInt32BE(y, 16);
+    fctl[24] = dispose;
+    fctl[25] = blend;
     if (i === 0 && !staticImage) return [chunk('fcTL', fctl), ...idat(image)];
     const data = deflateSync(packImage(image, bitDepth, interlace));
     const fdat = Buffer.alloc(4 + data.length);
@@ -285,5 +294,194 @@ describe('standalone browser APNG frames', () => {
     expect(Array.from(png.animation.frames[0].imageData.data)).toEqual(
       Array.from(png.decode()),
     );
+  });
+});
+
+// A 2D context over a width x height RGBA buffer with the canvas operations
+// that decodeFrames() and renderFrame() use. drawImage() composites with
+// source-over, the canvas default.
+function makeContext(width, height) {
+  const data = new Uint8ClampedArray(width * height * 4);
+  const each = (x, y, w, h, fn) => {
+    for (let row = 0; row < h; row++) {
+      for (let col = 0; col < w; col++) {
+        if (x + col < width && y + row < height) {
+          fn(((y + row) * width + x + col) * 4, (row * w + col) * 4);
+        }
+      }
+    }
+  };
+  return {
+    data,
+    createImageData,
+    clearRect(x, y, w, h) {
+      each(x, y, w, h, (i) => data.fill(0, i, i + 4));
+    },
+    getImageData(x, y, w, h) {
+      const imageData = createImageData(w, h);
+      each(x, y, w, h, (i, j) =>
+        imageData.data.set(data.subarray(i, i + 4), j),
+      );
+      return imageData;
+    },
+    putImageData(imageData, x, y) {
+      const { width: w, height: h } = imageData;
+      each(x, y, w, h, (i, j) =>
+        data.set(imageData.data.subarray(j, j + 4), i),
+      );
+    },
+    drawImage({ src }, x, y) {
+      each(x, y, src.width, src.height, (i, j) => {
+        const a = src.data[j + 3] / 255;
+        const b = (data[i + 3] / 255) * (1 - a);
+        const out = a + b;
+        for (let c = 0; c < 3; c++) {
+          data[i + c] = out && (src.data[j + c] * a + data[i + c] * b) / out;
+        }
+        data[i + 3] = out * 255;
+      });
+    },
+  };
+}
+
+// The canvas after each frame of two plays of an APNG, rendered in order the
+// way animate() loops.
+function renderFrames(buffer) {
+  const png = new StandalonePNG(buffer);
+  const ctx = makeContext(png.width, png.height);
+  png.decodeFrames(ctx);
+  const { frames } = png.animation;
+  return [...frames, ...frames].map((_, i) => {
+    png.renderFrame(ctx, i % frames.length);
+    return Array.from(ctx.data);
+  });
+}
+
+const twoPlays = (canvases) => [...canvases, ...canvases];
+
+const APNG_DISPOSE_OP_BACKGROUND = 1;
+const APNG_DISPOSE_OP_PREVIOUS = 2;
+const APNG_BLEND_OP_OVER = 1;
+const red = [255, 0, 0, 255];
+const green = [0, 255, 0, 255];
+const blue = [0, 0, 255, 255];
+const white = [255, 255, 255, 255];
+const clear = [0, 0, 0, 0];
+
+describe('standalone browser APNG rendering', () => {
+  test.each([0, APNG_BLEND_OP_OVER])(
+    'reverts a frame with APNG_DISPOSE_OP_PREVIOUS to the canvas before it (blend_op %s)',
+    (blend) => {
+      const frames = [
+        {
+          image: [
+            [red, green, red],
+            [green, red, green],
+          ],
+        },
+        {
+          image: [[blue, white]],
+          x: 1,
+          y: 1,
+          dispose: APNG_DISPOSE_OP_PREVIOUS,
+          blend,
+        },
+        { image: [[white]] },
+      ];
+      expect(renderFrames(makeApng({ frames }))).toEqual(
+        twoPlays([
+          [red, green, red, green, red, green].flat(),
+          [red, green, red, green, blue, white].flat(),
+          [white, green, red, green, red, green].flat(),
+        ]),
+      );
+    },
+  );
+
+  test('reverts consecutive frames with APNG_DISPOSE_OP_PREVIOUS', () => {
+    const frames = [
+      { image: [[red, red, red]], dispose: APNG_DISPOSE_OP_BACKGROUND },
+      { image: [[green, green]], dispose: APNG_DISPOSE_OP_PREVIOUS },
+      { image: [[blue, clear, blue]], dispose: APNG_DISPOSE_OP_PREVIOUS },
+      { image: [[white, clear]], x: 1, blend: APNG_BLEND_OP_OVER },
+    ];
+    expect(renderFrames(makeApng({ frames }))).toEqual(
+      twoPlays([
+        [red, red, red].flat(),
+        [green, green, clear].flat(),
+        [blue, clear, blue].flat(),
+        [clear, white, clear].flat(),
+      ]),
+    );
+  });
+
+  test('treats APNG_DISPOSE_OP_PREVIOUS on the first frame as APNG_DISPOSE_OP_BACKGROUND', () => {
+    const frames = [
+      {
+        image: [
+          [red, clear],
+          [red, red],
+        ],
+        dispose: APNG_DISPOSE_OP_PREVIOUS,
+        blend: APNG_BLEND_OP_OVER,
+      },
+      { image: [[green]], x: 1, blend: APNG_BLEND_OP_OVER },
+    ];
+    expect(renderFrames(makeApng({ frames }))).toEqual(
+      twoPlays([
+        [red, clear, red, red].flat(),
+        [clear, green, clear, clear].flat(),
+      ]),
+    );
+  });
+
+  // A blue frame with APNG_DISPOSE_OP_PREVIOUS, then a transparent frame.
+  const previousThenClear = [
+    { image: [[red]] },
+    { image: [[green]] },
+    { image: [[blue]], dispose: APNG_DISPOSE_OP_PREVIOUS },
+    { image: [[clear]], blend: APNG_BLEND_OP_OVER },
+  ];
+
+  test('reverts a 1x1 frame with APNG_DISPOSE_OP_PREVIOUS', () => {
+    expect(renderFrames(makeApng({ frames: previousThenClear }))).toEqual(
+      twoPlays([red, green, blue, green]),
+    );
+  });
+
+  test('reverts to the canvas of the same context when one PNG renders to two', () => {
+    const png = new StandalonePNG(makeApng({ frames: previousThenClear }));
+    const first = makeContext(1, 1);
+    const second = makeContext(1, 1);
+    png.decodeFrames(first);
+    [0, 1, 2].forEach((i) => png.renderFrame(first, i));
+    png.renderFrame(second, 2);
+    png.renderFrame(first, 3);
+    png.renderFrame(second, 3);
+    expect(Array.from(first.data)).toEqual(green);
+    expect(Array.from(second.data)).toEqual(clear);
+  });
+
+  test('renders the frame after APNG_DISPOSE_OP_PREVIOUS out of order', () => {
+    const png = new StandalonePNG(makeApng({ frames: previousThenClear }));
+    const ctx = makeContext(1, 1);
+    png.decodeFrames(ctx);
+    expect(() => png.renderFrame(ctx, 3)).not.toThrow();
+  });
+
+  test('skips the revert when another frame was saved last', () => {
+    const frames = [
+      { image: [[red, red]] },
+      { image: [[green]], dispose: APNG_DISPOSE_OP_PREVIOUS },
+      { image: [[blue, blue]] },
+      { image: [[green]], x: 1, dispose: APNG_DISPOSE_OP_PREVIOUS },
+      { image: [[clear]], blend: APNG_BLEND_OP_OVER },
+    ];
+    const png = new StandalonePNG(makeApng({ frames }));
+    const ctx = makeContext(2, 1);
+    png.decodeFrames(ctx);
+    [0, 1, 2].forEach((i) => png.renderFrame(ctx, i));
+    png.renderFrame(ctx, 4);
+    expect(Array.from(ctx.data)).toEqual([blue, blue].flat());
   });
 });
