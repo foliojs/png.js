@@ -24,6 +24,9 @@ window.PNG = (function () {
   let APNG_DISPOSE_OP_PREVIOUS = 2;
   let APNG_BLEND_OP_SOURCE = 0;
   let APNG_BLEND_OP_OVER = 1;
+  // The canvas region under the last frame with APNG_DISPOSE_OP_PREVIOUS that
+  // was rendered to each 2D context, so every canvas reverts to its own.
+  let previousRegions = new WeakMap();
   let scratchCanvas = document.createElement('canvas');
   let scratchCtx = scratchCanvas.getContext('2d');
   let makeImage = function (imageData) {
@@ -665,7 +668,25 @@ window.PNG = (function () {
       if ((prev && prev.disposeOp) === APNG_DISPOSE_OP_BACKGROUND) {
         ctx.clearRect(prev.xOffset, prev.yOffset, prev.width, prev.height);
       } else if ((prev && prev.disposeOp) === APNG_DISPOSE_OP_PREVIOUS) {
-        ctx.putImageData(prev.imageData, prev.xOffset, prev.yOffset);
+        const region = previousRegions.get(ctx);
+        if (region && region.frame === prev) {
+          ctx.putImageData(region.imageData, prev.xOffset, prev.yOffset);
+        }
+      }
+
+      // APNG_DISPOSE_OP_PREVIOUS reverts the frame's region to what it was
+      // before the frame was drawn (PNG spec 11.3.6.2). The canvas is clear
+      // on the first frame, which makes it APNG_DISPOSE_OP_BACKGROUND there.
+      if (frame.disposeOp === APNG_DISPOSE_OP_PREVIOUS) {
+        previousRegions.set(ctx, {
+          frame,
+          imageData: ctx.getImageData(
+            frame.xOffset,
+            frame.yOffset,
+            frame.width,
+            frame.height,
+          ),
+        });
       }
 
       // APNG_BLEND_OP_SOURCE overwrites the previous data
