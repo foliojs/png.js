@@ -132,7 +132,8 @@ function packImage(image, bitDepth, interlace) {
 // their own size, offset, dispose_op and blend_op (PNG spec 11.3.6). The
 // static image in IDAT is the first frame, or a separate staticImage that is
 // not part of the animation (4.9.1), and its data is split over idatChunks
-// IDAT chunks.
+// IDAT chunks. The acTL chunk goes first, after the first fcTL chunk, after
+// the IDAT chunks, or nowhere.
 function makeApng({
   bitDepth = 8,
   colorType = 6,
@@ -143,6 +144,7 @@ function makeApng({
   staticImage,
   idatChunks = 1,
   plays = 0,
+  acTL = 'before IDAT',
 }) {
   // CRC values are zeros: the decoder validates lengths, not checksums.
   const chunk = (type, payload) => {
@@ -192,14 +194,27 @@ function makeApng({
     return [chunk('fcTL', fctl), chunk('fdAT', fdat)];
   });
 
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk('IHDR', ihdr),
-    chunk('acTL', actl),
+  const chunks = [
     ...(palette ? [chunk('PLTE', Buffer.from(palette.flat()))] : []),
     ...(alpha ? [chunk('tRNS', Buffer.from(alpha))] : []),
     ...(staticImage ? idat(staticImage) : []),
     ...frameChunks,
+  ];
+  const type = (c) => c.toString('ascii', 4, 8);
+  if (acTL === 'before IDAT') {
+    chunks.unshift(chunk('acTL', actl));
+  } else if (acTL === 'after fcTL') {
+    const fcTL = chunks.findIndex((c) => type(c) === 'fcTL');
+    chunks.splice(fcTL + 1, 0, chunk('acTL', actl));
+  } else if (acTL === 'after IDAT') {
+    const lastIdat = chunks.findLastIndex((c) => type(c) === 'IDAT');
+    chunks.splice(lastIdat + 1, 0, chunk('acTL', actl));
+  }
+
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    ...chunks,
     chunk('IEND', Buffer.alloc(0)),
   ]);
 }
@@ -348,6 +363,82 @@ describe('standalone browser APNG frames', () => {
       ).toEqual(frames.map(({ image }) => image.flat(2)));
     },
   );
+
+  test.each([
+    ['none', false],
+    ['none', true],
+    ['after IDAT', false],
+    ['after IDAT', true],
+  ])(
+    'decodes a PNG with acTL %s as a static image (separate static image %s)',
+    (acTL, separate) => {
+      const staticImage = separate ? makeImage(10, 9, rgba(70)) : undefined;
+      const frames = [
+        { image: makeImage(10, 9, rgba(0)) },
+        { image: makeImage(4, 3, rgba(50)), x: 5, y: 2 },
+      ];
+      const png = new StandalonePNG(makeApng({ acTL, frames, staticImage }));
+      const pixels = (staticImage || frames[0].image).flat(2);
+      expect(png.animation).toBe(null);
+      expect(Buffer.from(png.imgData)).toEqual(
+        deflateSync(packImage(staticImage || frames[0].image, 8, 0)),
+      );
+      expect(Array.from(png.decode())).toEqual(pixels);
+      expect(Array.from(png.decodePixels())).toEqual(pixels);
+    },
+  );
+
+  test('decodes the frames of an APNG with two fcTL chunks before IDAT', () => {
+    const frames = [
+      { image: makeImage(10, 9, rgba(0)) },
+      { image: makeImage(4, 3, rgba(50)), x: 5, y: 2 },
+    ];
+    const apng = makeApng({ frames });
+    const fcTL = apng.indexOf('fcTL') - 4;
+    expect(
+      decodeFrames(
+        Buffer.concat([apng.subarray(0, fcTL + 38), apng.subarray(fcTL)]),
+      ),
+    ).toEqual(frames.map(({ image }) => image.flat(2)));
+  });
+
+  test('decodes a PNG with two fcTL chunks before IDAT and no acTL as a static image', () => {
+    const frames = [{ image: makeImage(10, 9, rgba(0)) }];
+    const apng = makeApng({ acTL: 'none', frames });
+    const fcTL = apng.indexOf('fcTL') - 4;
+    const png = new StandalonePNG(
+      Buffer.concat([apng.subarray(0, fcTL + 38), apng.subarray(fcTL)]),
+    );
+    expect(png.animation).toBe(null);
+    expect(Array.from(png.decode())).toEqual(frames[0].image.flat(2));
+  });
+
+  test('ignores a second acTL after the frames of an APNG', () => {
+    const frames = [
+      { image: makeImage(10, 9, rgba(0)) },
+      { image: makeImage(4, 3, rgba(50)), x: 5, y: 2 },
+      { image: makeImage(3, 2, rgba(90)), x: 1, y: 1 },
+    ];
+    const apng = makeApng({ frames });
+    const acTL = apng.indexOf('acTL') - 4;
+    const iend = apng.length - 12;
+    const png = Buffer.concat([
+      apng.subarray(0, iend),
+      apng.subarray(acTL, acTL + 20),
+      apng.subarray(iend),
+    ]);
+    expect(decodeFrames(png)).toEqual(frames.map(({ image }) => image.flat(2)));
+  });
+
+  test('decodes the frames of an APNG whose acTL follows the first fcTL', () => {
+    const frames = [
+      { image: makeImage(10, 9, rgba(0)) },
+      { image: makeImage(4, 3, rgba(50)), x: 5, y: 2 },
+    ];
+    expect(decodeFrames(makeApng({ acTL: 'after fcTL', frames }))).toEqual(
+      frames.map(({ image }) => image.flat(2)),
+    );
+  });
 
   test('decodes the static image of test/images/animated.png like the packaged decoder', async () => {
     const buffer = fs.readFileSync('test/images/animated.png');
@@ -698,6 +789,25 @@ describe('standalone browser APNG animation', () => {
     await vi.runAllTimersAsync();
     expect(drawn).toEqual([]);
   });
+
+  test.each(['none', 'after IDAT'])(
+    'renders a PNG with acTL %s as a static image',
+    async (acTL) => {
+      const png = new StandalonePNG(
+        makeApng({
+          acTL,
+          plays: 1,
+          staticImage: [[red, red]],
+          frames: [{ image: [[green, green]] }, { image: [[blue]] }],
+        }),
+      );
+      const { canvas, ctx, drawn } = recordingCanvas(2, 1);
+      png.render(canvas);
+      await vi.runAllTimersAsync();
+      expect(drawn).toEqual([]);
+      expect(Array.from(ctx.data)).toEqual([red, red].flat());
+    },
+  );
 
   test('stops a PNG without animation', () => {
     const png = new StandalonePNG(fs.readFileSync('test/images/rgb-8bit.png'));

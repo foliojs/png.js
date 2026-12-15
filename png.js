@@ -132,6 +132,7 @@ window.PNG = (function () {
       this.animation = null;
       this.text = {};
       let frame = null;
+      let idatSeen = false;
 
       while (true) {
         const chunkStart = this.pos;
@@ -164,6 +165,13 @@ window.PNG = (function () {
             break;
 
           case 'acTL':
+            // To be recognized as an APNG, an acTL chunk must appear before
+            // any IDAT chunk (PNG spec 4.9.1), so one after IDAT is skipped.
+            if (idatSeen) {
+              this.pos += chunkSize;
+              break;
+            }
+
             // we have an animated PNG
             this.animation = {
               numFrames: this.readUInt32(),
@@ -177,7 +185,17 @@ window.PNG = (function () {
             break;
 
           case 'fcTL':
-            if (frame) {
+            // Without an acTL chunk before the IDAT chunks the image is not an
+            // APNG, so its fcTL and fdAT chunks are skipped like unknown
+            // chunks.
+            if (idatSeen && !this.animation) {
+              this.pos += chunkSize;
+              break;
+            }
+
+            // A second fcTL chunk before IDAT replaces the first, as in
+            // Chromium.
+            if (frame && idatSeen) {
               this.animation.frames.push(frame);
             }
 
@@ -200,6 +218,14 @@ window.PNG = (function () {
 
           case 'IDAT':
           case 'fdAT':
+            if (section === 'IDAT') {
+              idatSeen = true;
+              if (!this.animation) frame = null;
+            } else if (!this.animation) {
+              this.pos += chunkSize;
+              break;
+            }
+
             if (section === 'fdAT') {
               this.pos += 4; // skip sequence number
               chunkSize -= 4;
