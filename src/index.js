@@ -352,12 +352,16 @@ class PNG {
               // Indexed color, RGB. Each byte in this chunk is an alpha for
               // the palette index in the PLTE ("palette") chunk up until the
               // last non-opaque entry. Like libpng, keep an alpha for all 256
-              // possible indices, where omitted entries are opaque (255).
-              this.transparency.indexed = this.read(chunkSize);
-              var short = 256 - this.transparency.indexed.length;
-              if (short > 0) {
-                for (i = 0; i < short; i++) {
-                  this.transparency.indexed.push(255);
+              // possible indices, where omitted entries are opaque (255), and
+              // ignore a chunk with more entries than the palette.
+              var alphas = this.read(chunkSize);
+              if (chunkSize <= Math.ceil(this.palette.length / 3)) {
+                this.transparency.indexed = alphas;
+                var short = 256 - alphas.length;
+                if (short > 0) {
+                  for (i = 0; i < short; i++) {
+                    alphas.push(255);
+                  }
                 }
               }
               break;
@@ -500,8 +504,11 @@ class PNG {
     const { palette } = this;
     const { length } = palette;
     const transparency = this.transparency.indexed || [];
-    // One RGBA entry per RGB palette entry, with or without tRNS.
-    const ret = new Uint8Array(Math.ceil(length / 3) * 4);
+    // One RGBA entry per RGB palette entry, with or without tRNS. Like
+    // libpng, keep at least 256 entries, where the ones past the palette are
+    // opaque black, so an out-of-range index decodes as the PNG spec (13.1)
+    // requires.
+    const ret = new Uint8Array(Math.max(256, Math.ceil(length / 3)) * 4);
     let pos = 0;
     let c = 0;
 
@@ -511,6 +518,10 @@ class PNG {
       ret[pos++] = palette[i + 1];
       ret[pos++] = palette[i + 2];
       ret[pos++] = (left = transparency[c++]) != null ? left : 255;
+    }
+
+    for (; pos < ret.length; pos += 4) {
+      ret[pos + 3] = 255;
     }
 
     return ret;

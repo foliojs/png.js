@@ -125,4 +125,70 @@ describe.each([
       255, 0, 0, 255, 0, 255, 0, 255,
     ]);
   });
+
+  test('decodes an index past the palette as opaque black', async () => {
+    const image = new Ctor(
+      makePalettePng({
+        palette: [
+          [255, 0, 0],
+          [0, 255, 0],
+          [0, 0, 255],
+        ],
+        indices: [0, 3, 4, 255, 2],
+      }),
+    );
+    expect(Array.from(await image.decode())).toEqual([
+      255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255, 255,
+    ]);
+  });
+
+  test('decodes an index past the palette as opaque black with tRNS', async () => {
+    const image = new Ctor(
+      makePalettePng({
+        palette: [
+          [255, 0, 0],
+          [0, 255, 0],
+          [0, 0, 255],
+        ],
+        alpha: [0, 128],
+        indices: [0, 1, 3],
+      }),
+    );
+    expect(Array.from(await image.decode())).toEqual([
+      255, 0, 0, 0, 0, 255, 0, 128, 0, 0, 0, 255,
+    ]);
+  });
+
+  test('ignores a tRNS chunk with more entries than the palette', async () => {
+    const image = new Ctor(
+      makePalettePng({
+        palette: [
+          [255, 0, 0],
+          [0, 255, 0],
+        ],
+        alpha: [0, 128, 7],
+        indices: [0, 1, 2],
+      }),
+    );
+    expect(image.transparency).toEqual({});
+    expect(Array.from(await image.decode())).toEqual([
+      255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 0, 255,
+    ]);
+  });
+
+  test('keeps a tRNS chunk that covers a trailing partial palette entry', () => {
+    const image = new Ctor(
+      makePalettePng({
+        palette: [
+          [255, 0, 0],
+          [0, 255],
+        ],
+        alpha: [0, 128],
+        indices: [0],
+      }),
+    );
+    expect(image.transparency).toEqual({
+      indexed: [0, 128, ...Array(254).fill(255)],
+    });
+  });
 });
