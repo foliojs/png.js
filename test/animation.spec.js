@@ -41,6 +41,31 @@ function makeCanvas() {
   };
 }
 
+// An image that decodes its source in parallel, after the images that are
+// still decoding, as browsers decode data URLs. Until it has, it is not
+// fully decodable and drawImage() in makeContext() draws nothing (HTML,
+// "check the usability of the image argument"), and decode() resolves once
+// it has.
+let decoding = 0;
+class Image {
+  get src() {
+    return this.source;
+  }
+  set src(source) {
+    this.source = source;
+    this.complete = false;
+    this.decoded = new Promise((resolve) =>
+      setTimeout(resolve, decoding++),
+    ).then(() => {
+      decoding--;
+      this.complete = true;
+    });
+  }
+  decode() {
+    return this.decoded;
+  }
+}
+
 // decodeFrames() turns every frame into an image through a scratch 2D
 // canvas, which jsdom does not provide, so load the standalone browser build
 // with a stub canvas instead of the global PNG. The stub's images hold the
@@ -48,7 +73,9 @@ function makeCanvas() {
 function loadStandalone() {
   const context = {
     document: { createElement: makeCanvas },
-    Image: class {},
+    Image,
+    setTimeout: (...args) => setTimeout(...args),
+    clearTimeout: (...args) => clearTimeout(...args),
   };
   context.window = context;
   for (const file of ['zlib.js', 'png.js']) {
@@ -115,6 +142,7 @@ function makeApng({
   frames,
   staticImage,
   idatChunks = 1,
+  plays = 0,
 }) {
   // CRC values are zeros: the decoder validates lengths, not checksums.
   const chunk = (type, payload) => {
@@ -143,6 +171,7 @@ function makeApng({
 
   const actl = Buffer.alloc(8);
   actl.writeUInt32BE(frames.length, 0);
+  actl.writeUInt32BE(plays, 4);
 
   let sequence = 0;
   const frameChunks = frames.flatMap((frame, i) => {
@@ -370,7 +399,8 @@ function makeContext(width, height) {
         data.set(imageData.data.subarray(j, j + 4), i),
       );
     },
-    drawImage({ src }, x, y) {
+    drawImage({ src, complete }, x, y) {
+      if (!complete) return;
       each(x, y, src.width, src.height, (i, j) => {
         const a = src.data[j + 3] / 255;
         const b = (data[i + 3] / 255) * (1 - a);
@@ -384,12 +414,19 @@ function makeContext(width, height) {
   };
 }
 
+// Decodes the frames of a PNG and waits until their images can be drawn, as
+// callers of renderFrame() in a browser must.
+async function decodeFrameImages(png, ctx) {
+  png.decodeFrames(ctx);
+  await Promise.all(png.animation.frames.map(({ image }) => image.decode()));
+}
+
 // The canvas after each frame of two plays of an APNG, rendered in order the
 // way animate() loops.
-function renderFrames(buffer) {
+async function renderFrames(buffer) {
   const png = new StandalonePNG(buffer);
   const ctx = makeContext(png.width, png.height);
-  png.decodeFrames(ctx);
+  await decodeFrameImages(png, ctx);
   const { frames } = png.animation;
   return [...frames, ...frames].map((_, i) => {
     png.renderFrame(ctx, i % frames.length);
@@ -411,7 +448,7 @@ const clear = [0, 0, 0, 0];
 describe('standalone browser APNG rendering', () => {
   test.each([0, APNG_BLEND_OP_OVER])(
     'reverts a frame with APNG_DISPOSE_OP_PREVIOUS to the canvas before it (blend_op %s)',
-    (blend) => {
+    async (blend) => {
       const frames = [
         {
           image: [
@@ -428,7 +465,7 @@ describe('standalone browser APNG rendering', () => {
         },
         { image: [[white]] },
       ];
-      expect(renderFrames(makeApng({ frames }))).toEqual(
+      expect(await renderFrames(makeApng({ frames }))).toEqual(
         twoPlays([
           [red, green, red, green, red, green].flat(),
           [red, green, red, green, blue, white].flat(),
@@ -438,14 +475,14 @@ describe('standalone browser APNG rendering', () => {
     },
   );
 
-  test('reverts consecutive frames with APNG_DISPOSE_OP_PREVIOUS', () => {
+  test('reverts consecutive frames with APNG_DISPOSE_OP_PREVIOUS', async () => {
     const frames = [
       { image: [[red, red, red]], dispose: APNG_DISPOSE_OP_BACKGROUND },
       { image: [[green, green]], dispose: APNG_DISPOSE_OP_PREVIOUS },
       { image: [[blue, clear, blue]], dispose: APNG_DISPOSE_OP_PREVIOUS },
       { image: [[white, clear]], x: 1, blend: APNG_BLEND_OP_OVER },
     ];
-    expect(renderFrames(makeApng({ frames }))).toEqual(
+    expect(await renderFrames(makeApng({ frames }))).toEqual(
       twoPlays([
         [red, red, red].flat(),
         [green, green, clear].flat(),
@@ -455,7 +492,7 @@ describe('standalone browser APNG rendering', () => {
     );
   });
 
-  test('treats APNG_DISPOSE_OP_PREVIOUS on the first frame as APNG_DISPOSE_OP_BACKGROUND', () => {
+  test('treats APNG_DISPOSE_OP_PREVIOUS on the first frame as APNG_DISPOSE_OP_BACKGROUND', async () => {
     const frames = [
       {
         image: [
@@ -467,7 +504,7 @@ describe('standalone browser APNG rendering', () => {
       },
       { image: [[green]], x: 1, blend: APNG_BLEND_OP_OVER },
     ];
-    expect(renderFrames(makeApng({ frames }))).toEqual(
+    expect(await renderFrames(makeApng({ frames }))).toEqual(
       twoPlays([
         [red, clear, red, red].flat(),
         [clear, green, clear, clear].flat(),
@@ -483,17 +520,17 @@ describe('standalone browser APNG rendering', () => {
     { image: [[clear]], blend: APNG_BLEND_OP_OVER },
   ];
 
-  test('reverts a 1x1 frame with APNG_DISPOSE_OP_PREVIOUS', () => {
-    expect(renderFrames(makeApng({ frames: previousThenClear }))).toEqual(
+  test('reverts a 1x1 frame with APNG_DISPOSE_OP_PREVIOUS', async () => {
+    expect(await renderFrames(makeApng({ frames: previousThenClear }))).toEqual(
       twoPlays([red, green, blue, green]),
     );
   });
 
-  test('reverts to the canvas of the same context when one PNG renders to two', () => {
+  test('reverts to the canvas of the same context when one PNG renders to two', async () => {
     const png = new StandalonePNG(makeApng({ frames: previousThenClear }));
     const first = makeContext(1, 1);
     const second = makeContext(1, 1);
-    png.decodeFrames(first);
+    await decodeFrameImages(png, first);
     [0, 1, 2].forEach((i) => png.renderFrame(first, i));
     png.renderFrame(second, 2);
     png.renderFrame(first, 3);
@@ -509,7 +546,7 @@ describe('standalone browser APNG rendering', () => {
     expect(() => png.renderFrame(ctx, 3)).not.toThrow();
   });
 
-  test('skips the revert when another frame was saved last', () => {
+  test('skips the revert when another frame was saved last', async () => {
     const frames = [
       { image: [[red, red]] },
       { image: [[green]], dispose: APNG_DISPOSE_OP_PREVIOUS },
@@ -519,18 +556,18 @@ describe('standalone browser APNG rendering', () => {
     ];
     const png = new StandalonePNG(makeApng({ frames }));
     const ctx = makeContext(2, 1);
-    png.decodeFrames(ctx);
+    await decodeFrameImages(png, ctx);
     [0, 1, 2].forEach((i) => png.renderFrame(ctx, i));
     png.renderFrame(ctx, 4);
     expect(Array.from(ctx.data)).toEqual([blue, blue].flat());
   });
 
-  test('draws a frame without the pixels of a larger frame before it', () => {
+  test('draws a frame without the pixels of a larger frame before it', async () => {
     const frames = [
       { image: [[red, red, red]], dispose: APNG_DISPOSE_OP_BACKGROUND },
       { image: [[green]], blend: APNG_BLEND_OP_OVER },
     ];
-    expect(renderFrames(makeApng({ frames }))).toEqual(
+    expect(await renderFrames(makeApng({ frames }))).toEqual(
       twoPlays([[red, red, red].flat(), [green, clear, clear].flat()]),
     );
   });
@@ -538,11 +575,132 @@ describe('standalone browser APNG rendering', () => {
   test.each([
     [301, 1],
     [1, 151],
-  ])('draws a %sx%s frame in full', (width, height) => {
+  ])('draws a %sx%s frame in full', async (width, height) => {
     const pixel = (x, y) => [x & 255, y & 255, (x + y) & 255, 255];
     const frames = [{ image: makeImage(width, height, pixel) }];
-    expect(renderFrames(makeApng({ frames }))).toEqual(
+    expect(await renderFrames(makeApng({ frames }))).toEqual(
       twoPlays([frames[0].image.flat(2)]),
     );
+  });
+});
+
+// A canvas whose 2D context keeps a copy of its pixels after every
+// drawImage(), which renderFrame() calls once for each frame.
+function recordingCanvas(width, height) {
+  const ctx = makeContext(width, height);
+  const drawn = [];
+  const { drawImage } = ctx;
+  ctx.drawImage = (...args) => {
+    drawImage(...args);
+    drawn.push(Array.from(ctx.data));
+  };
+  return { canvas: { getContext: () => ctx }, ctx, drawn };
+}
+
+describe('standalone browser APNG animation', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // A 2x1 red frame, then a 1x1 green frame over its left pixel, played twice.
+  const redThenGreen = makeApng({
+    plays: 2,
+    frames: [{ image: [[red, red]] }, { image: [[green]] }],
+  });
+  const redThenGreenFrames = twoPlays([[red, red].flat(), [green, red].flat()]);
+
+  test('draws every frame of the first play once their images have decoded', async () => {
+    const png = new StandalonePNG(redThenGreen);
+    const { canvas, drawn } = recordingCanvas(2, 1);
+    png.render(canvas);
+    await vi.runAllTimersAsync();
+    expect(drawn).toEqual(redThenGreenFrames);
+  });
+
+  test('resolves render() after drawing the first frame', async () => {
+    const png = new StandalonePNG(redThenGreen);
+    const { canvas, drawn } = recordingCanvas(2, 1);
+    const firstFrame = png.render(canvas).then(() => drawn.length);
+    await vi.runAllTimersAsync();
+    await expect(firstFrame).resolves.toBe(1);
+  });
+
+  test('renders an APNG again to the canvas it is decoding for', async () => {
+    const png = new StandalonePNG(redThenGreen);
+    const { canvas, drawn } = recordingCanvas(2, 1);
+    png.render(canvas);
+    png.render(canvas);
+    await vi.runAllTimersAsync();
+    expect(drawn).toEqual(redThenGreenFrames);
+  });
+
+  test('animates one APNG on two canvases at once', async () => {
+    const png = new StandalonePNG(redThenGreen);
+    const first = recordingCanvas(2, 1);
+    const second = recordingCanvas(2, 1);
+    png.decodeFrames(first.ctx);
+    png.animate(first.ctx);
+    png.animate(second.ctx);
+    await vi.runAllTimersAsync();
+    expect(first.drawn).toEqual(redThenGreenFrames);
+    expect(second.drawn).toEqual(redThenGreenFrames);
+  });
+
+  test('does not start an animation stopped while its frames decode', async () => {
+    const png = new StandalonePNG(redThenGreen);
+    const { canvas, drawn } = recordingCanvas(2, 1);
+    png.render(canvas);
+    png.stopAnimation();
+    await vi.runAllTimersAsync();
+    expect(drawn).toEqual([]);
+  });
+
+  test('does not draw over a PNG rendered to the canvas while it decodes', async () => {
+    const first = new StandalonePNG(redThenGreen);
+    const second = new StandalonePNG(
+      makeApng({ plays: 1, frames: [{ image: [[blue, blue]] }] }),
+    );
+    const { canvas, drawn } = recordingCanvas(2, 1);
+    first.render(canvas);
+    second.render(canvas);
+    await vi.runAllTimersAsync();
+    expect(drawn).toEqual([[blue, blue].flat()]);
+  });
+
+  test('waits for every frame image, whichever decodes last', async () => {
+    const png = new StandalonePNG(redThenGreen);
+    const { ctx, drawn } = recordingCanvas(2, 1);
+    png.decodeFrames(ctx);
+    const finish = png.animation.frames.map(({ image }) => {
+      let resolve;
+      image.decode = () => new Promise((r) => (resolve = r));
+      return () => resolve();
+    });
+    png.animate(ctx);
+    finish[1]();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drawn).toEqual([]);
+    finish[0]();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drawn[0]).toEqual([red, red].flat());
+  });
+
+  test('does not start an animation stopped after it was rendered again', async () => {
+    const png = new StandalonePNG(redThenGreen);
+    const { canvas, drawn } = recordingCanvas(2, 1);
+    png.render(canvas);
+    png.render(canvas);
+    png.stopAnimation();
+    await vi.runAllTimersAsync();
+    expect(drawn).toEqual([]);
+  });
+
+  test('stops a PNG without animation', () => {
+    const png = new StandalonePNG(fs.readFileSync('test/images/rgb-8bit.png'));
+    expect(() => png.stopAnimation()).not.toThrow();
   });
 });

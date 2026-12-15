@@ -92,7 +92,7 @@ window.PNG = (function () {
         const xhr = new XMLHttpRequest();
         xhr.open('GET', url, true);
         xhr.responseType = 'arraybuffer';
-        xhr.onload = () => {
+        xhr.onload = async () => {
           if (xhr.status < 200 || xhr.status >= 300) {
             reject(new Error(`Failed to load PNG: HTTP ${xhr.status}`));
             return;
@@ -104,7 +104,7 @@ window.PNG = (function () {
             }
             const png = new PNG(new Uint8Array(response));
             if (typeof (canvas && canvas.getContext) === 'function') {
-              png.render(canvas);
+              await png.render(canvas);
             }
             resolve(png);
           } catch (err) {
@@ -700,7 +700,7 @@ window.PNG = (function () {
 
     animate(ctx) {
       let frameNumber = 0;
-      const { numFrames, frames, numPlays } = this.animation;
+      const { numFrames, frames, numPlays, _stops: stops } = this.animation;
 
       const doFrame = () => {
         const f = frameNumber++ % numFrames;
@@ -712,10 +712,21 @@ window.PNG = (function () {
         }
       };
 
-      doFrame();
+      // The frame images decode their data URLs in parallel, and drawImage()
+      // draws nothing until an image is fully decodable (HTML, "check the
+      // usability of the image argument"), so start once all of them are,
+      // unless the animation was stopped.
+      return Promise.all(frames.map((frame) => frame.image.decode())).then(
+        () => {
+          if (this.animation._stops === stops) doFrame();
+        },
+      );
     }
 
     stopAnimation() {
+      if (this.animation) {
+        this.animation._stops = (this.animation._stops || 0) + 1;
+      }
       return clearTimeout(this.animation && this.animation._timeout);
     }
 
