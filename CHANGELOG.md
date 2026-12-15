@@ -13,6 +13,7 @@
 - Decode the static image of APNGs whose first frame is the static image in the standalone browser decoder. Its `IDAT` data was only kept as the first frame, so `imgData` was empty, `decode()` returned a blank image and `decodePixels()` an empty array.
 - Revert frames with `APNG_DISPOSE_OP_PREVIOUS` to the canvas as it was before the frame in the standalone browser decoder, and clear them when they are the first frame. `renderFrame()` put the frame's own pixels back, so the frame stayed on the canvas.
 - Draw APNG frames at their own size in the standalone browser decoder. `decodeFrames()` set the width and height of its scratch canvas on the 2D context instead of the canvas, so every frame image was 300x150: frames larger than that were cut off, and smaller frames drew pixels of the larger frames before them onto the canvas.
+- Draw the first frame of APNGs on their first play in the standalone browser decoder. `animate()` drew it before its image had decoded, so browsers drew nothing and the frames after it were drawn without its pixels. For APNGs, `render()` and `animate()` now return a Promise that resolves once every frame image has decoded and the first frame is drawn, and rejects on errors in it, and `PNG.load()` resolves after it.
 
 ### [3.1.0] - 06-12-2026
 

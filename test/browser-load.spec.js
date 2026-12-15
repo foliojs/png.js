@@ -110,6 +110,33 @@ describe('standalone browser PNG.load', () => {
     await expect(result).rejects.toBe(error);
   });
 
+  test('resolves after rendering an animation', async () => {
+    let finish;
+    vi.spyOn(PNG.prototype, 'render').mockImplementation(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+    const result = PNG.load('/image.png', { getContext() {} });
+    const settled = vi.fn();
+    result.then(settled);
+    request.status = 200;
+    request.response = response;
+    request.onload();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(settled).not.toHaveBeenCalled();
+    finish();
+    await expect(result).resolves.toBeInstanceOf(PNG);
+  });
+
+  test('rejects rendering errors of an animation', async () => {
+    const error = new Error('render failed');
+    vi.spyOn(PNG.prototype, 'render').mockRejectedValue(error);
+    const result = PNG.load('/image.png', { getContext() {} });
+    request.status = 200;
+    request.response = response;
+    request.onload();
+    await expect(result).rejects.toBe(error);
+  });
+
   test('rejects rendering errors', async () => {
     const error = new Error('render failed');
     vi.spyOn(PNG.prototype, 'render').mockImplementation(() => {
