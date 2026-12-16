@@ -133,7 +133,7 @@ function packImage(image, bitDepth, interlace) {
 // static image in IDAT is the first frame, or a separate staticImage that is
 // not part of the animation (4.9.1), and its data is split over idatChunks
 // IDAT chunks. The acTL chunk goes first, after the first fcTL chunk, after
-// the IDAT chunks, or nowhere.
+// the IDAT chunks, or nowhere, and its num_frames is numFrames.
 function makeApng({
   bitDepth = 8,
   colorType = 6,
@@ -145,6 +145,7 @@ function makeApng({
   idatChunks = 1,
   plays = 0,
   acTL = 'before IDAT',
+  numFrames = frames.length,
 }) {
   // CRC values are zeros: the decoder validates lengths, not checksums.
   const chunk = (type, payload) => {
@@ -172,7 +173,7 @@ function makeApng({
   ihdr[12] = interlace;
 
   const actl = Buffer.alloc(8);
-  actl.writeUInt32BE(frames.length, 0);
+  actl.writeUInt32BE(numFrames, 0);
   actl.writeUInt32BE(plays, 4);
 
   let sequence = 0;
@@ -438,6 +439,86 @@ describe('standalone browser APNG frames', () => {
     expect(decodeFrames(makeApng({ acTL: 'after fcTL', frames }))).toEqual(
       frames.map(({ image }) => image.flat(2)),
     );
+  });
+
+  test.each([
+    ['3', 3],
+    ['2^31 - 1', 0x7fffffff],
+  ])(
+    'decodes the frames of an APNG whose acTL counts %s frames but has 2',
+    (_, numFrames) => {
+      const frames = [
+        { image: makeImage(10, 9, rgba(0)) },
+        { image: makeImage(4, 3, rgba(50)), x: 5, y: 2 },
+      ];
+      expect(decodeFrames(makeApng({ numFrames, frames }))).toEqual(
+        frames.map(({ image }) => image.flat(2)),
+      );
+    },
+  );
+
+  test('decodes the first num_frames frames of an APNG with more fcTL chunks', () => {
+    const frames = [
+      { image: makeImage(10, 9, rgba(0)) },
+      { image: makeImage(4, 3, rgba(50)), x: 5, y: 2 },
+      { image: makeImage(3, 2, rgba(90)), x: 1, y: 1 },
+    ];
+    expect(decodeFrames(makeApng({ numFrames: 2, frames }))).toEqual(
+      frames.slice(0, 2).map(({ image }) => image.flat(2)),
+    );
+  });
+
+  test.each([
+    ['whose acTL counts 0 frames', 0, 0, 1],
+    ['whose acTL counts 2^31 frames', 0x80000000, 0, 1],
+    ['whose acTL counts 2^31 plays', 1, 0x80000000, 1],
+    ['without fcTL chunks', 1, 0, 0],
+  ])('decodes an APNG %s as a static image', (_, numFrames, plays, fcTL) => {
+    const staticImage = makeImage(10, 9, rgba(0));
+    const frames = [{ image: makeImage(4, 3, rgba(50)) }].slice(0, fcTL);
+    const png = new StandalonePNG(
+      makeApng({ numFrames, plays, frames, staticImage }),
+    );
+    expect(png.animation).toBe(null);
+    expect(Array.from(png.decode())).toEqual(staticImage.flat(2));
+  });
+
+  test('keeps the acTL of an APNG that counts 2^31 - 1 plays', () => {
+    const png = new StandalonePNG(
+      makeApng({
+        plays: 0x7fffffff,
+        frames: [{ image: makeImage(4, 3, rgba(50)) }],
+      }),
+    );
+    expect(png.animation.numPlays).toBe(0x7fffffff);
+  });
+
+  test('skips an fcTL without IDAT after an acTL that counts 2^31 frames', () => {
+    const chunk = (type, payload) => {
+      const out = Buffer.alloc(12 + payload.length);
+      out.writeUInt32BE(payload.length, 0);
+      out.write(type, 4, 'ascii');
+      payload.copy(out, 8);
+      return out;
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(2, 0);
+    ihdr.writeUInt32BE(1, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    const actl = Buffer.alloc(8);
+    actl.writeUInt32BE(0x80000000, 0);
+    const fctl = Buffer.alloc(26);
+    fctl.writeUInt32BE(2, 4);
+    fctl.writeUInt32BE(1, 8);
+    const png = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk('IHDR', ihdr),
+      chunk('acTL', actl),
+      chunk('fcTL', fctl),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
+    expect(new StandalonePNG(png).animation).toBe(null);
   });
 
   test('decodes the static image of test/images/animated.png like the packaged decoder', async () => {
@@ -800,6 +881,64 @@ describe('standalone browser APNG animation', () => {
           staticImage: [[red, red]],
           frames: [{ image: [[green, green]] }, { image: [[blue]] }],
         }),
+      );
+      const { canvas, ctx, drawn } = recordingCanvas(2, 1);
+      png.render(canvas);
+      await vi.runAllTimersAsync();
+      expect(drawn).toEqual([]);
+      expect(Array.from(ctx.data)).toEqual([red, red].flat());
+    },
+  );
+
+  test.each([
+    ['3', 3],
+    ['2^31 - 1', 0x7fffffff],
+  ])(
+    'plays the frames of an APNG whose acTL counts %s frames but has 2',
+    async (_, numFrames) => {
+      const png = new StandalonePNG(
+        makeApng({
+          numFrames,
+          plays: 2,
+          frames: [{ image: [[red, red]] }, { image: [[green]] }],
+        }),
+      );
+      const { canvas, drawn } = recordingCanvas(2, 1);
+      png.render(canvas);
+      await vi.runAllTimersAsync();
+      expect(drawn).toEqual(redThenGreenFrames);
+    },
+  );
+
+  test('plays the first num_frames frames of an APNG with more fcTL chunks', async () => {
+    const png = new StandalonePNG(
+      makeApng({
+        numFrames: 2,
+        plays: 2,
+        frames: [
+          { image: [[red, red]] },
+          { image: [[green]] },
+          { image: [[blue]] },
+        ],
+      }),
+    );
+    const { canvas, drawn } = recordingCanvas(2, 1);
+    png.render(canvas);
+    await vi.runAllTimersAsync();
+    expect(drawn).toEqual(redThenGreenFrames);
+  });
+
+  test.each([
+    ['whose acTL counts 0 frames', 0, 0, 1],
+    ['whose acTL counts 2^31 frames', 0x80000000, 0, 1],
+    ['whose acTL counts 2^31 plays', 1, 0x80000000, 1],
+    ['without fcTL chunks', 1, 0, 0],
+  ])(
+    'renders an APNG %s as a static image',
+    async (_, numFrames, plays, fcTL) => {
+      const frames = [{ image: [[green, green]] }].slice(0, fcTL);
+      const png = new StandalonePNG(
+        makeApng({ numFrames, plays, frames, staticImage: [[red, red]] }),
       );
       const { canvas, ctx, drawn } = recordingCanvas(2, 1);
       png.render(canvas);
