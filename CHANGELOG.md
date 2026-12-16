@@ -2,6 +2,10 @@
 
 ### Unreleased
 
+#### Added
+
+- Add `unpackPaletteIndices(pixels)` to the packaged decoder to read one index per pixel from decoded indexed PNG rows.
+
 #### Fixed
 
 - Decode 1, 2 and 4-bit grayscale and indexed images into RGBA pixels with `decode()` in the packaged and standalone browser decoders. Their packed samples were read as whole bytes and grayscale was not rescaled to 8 bits, so `decode()` returned wrong colors, and `decodePixels()` scrambled Adam7 interlaced ones.

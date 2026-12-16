@@ -65,6 +65,10 @@ decoded pixel data before conversion to RGBA.
     var png = new PNG(buffer);
     var pixels = png.decodePixelsSync();
 
+For indexed PNGs, pass those decoded rows to `png.unpackPaletteIndices(pixels)`
+to get a `Uint8Array` with one palette index per pixel in row order. The method
+handles row padding at 1, 2 and 4 bits and returns the supplied array at 8 bits.
+
 ## Performance
 
 Decoding runs in a fixed number of passes with no per-byte allocation: the

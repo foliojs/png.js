@@ -496,6 +496,13 @@ class PNG {
     return decodePixelsData(this, inflateSync(this.imgData));
   }
 
+  unpackPaletteIndices(pixels) {
+    if (this.colorType !== 3) {
+      throw new Error('Palette indices require an indexed PNG');
+    }
+    return this.bits < 8 ? unpackPixels(pixels, this) : pixels;
+  }
+
   decodePalette() {
     const { palette } = this;
     const { length } = palette;
