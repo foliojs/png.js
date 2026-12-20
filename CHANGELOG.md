@@ -2,6 +2,8 @@
 
 ### Unreleased
 
+### [3.2.0] - 20-12-2026
+
 #### Added
 
 - Add `unpackPaletteIndices(pixels)` to the packaged decoder to read one index per pixel from decoded indexed PNG rows.
