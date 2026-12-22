@@ -2,6 +2,11 @@
 
 ### Unreleased
 
+#### Fixed
+
+- Decode a palette index past the last `PLTE` entry as opaque black, as libpng does and the PNG specification requires. `decode()` returned transparent black for it.
+- Ignore a `tRNS` chunk with more entries than the palette on indexed images, as libpng does, instead of applying its alphas.
+
 ### [3.2.0] - 20-12-2026
 
 #### Added
