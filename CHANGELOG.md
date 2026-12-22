@@ -4,6 +4,17 @@
 
 #### Fixed
 
+- Decode a palette index past the last `PLTE` entry as opaque black, as libpng does and the PNG specification requires. `decode()` returned transparent black for it.
+- Ignore a `tRNS` chunk with more entries than the palette on indexed images, as libpng does, instead of applying its alphas.
+
+### [3.2.0] - 20-12-2026
+
+#### Added
+
+- Add `unpackPaletteIndices(pixels)` to the packaged decoder to read one index per pixel from decoded indexed PNG rows.
+
+#### Fixed
+
 - Decode 1, 2 and 4-bit grayscale and indexed images into RGBA pixels with `decode()` in the packaged and standalone browser decoders. Their packed samples were read as whole bytes and grayscale was not rescaled to 8 bits, so `decode()` returned wrong colors, and `decodePixels()` scrambled Adam7 interlaced ones.
 - Apply the `tRNS` color key of grayscale and truecolor images in `decode()`. Pixels that match the key are now transparent instead of opaque, and 16-bit images are matched on the full 16-bit sample.
 - Ignore a `tRNS` chunk of the wrong length on grayscale and truecolor images, as libpng does, instead of reading a color key from missing bytes.
@@ -14,8 +25,8 @@
 - Revert frames with `APNG_DISPOSE_OP_PREVIOUS` to the canvas as it was before the frame in the standalone browser decoder, and clear them when they are the first frame. `renderFrame()` put the frame's own pixels back, so the frame stayed on the canvas.
 - Draw APNG frames at their own size in the standalone browser decoder. `decodeFrames()` set the width and height of its scratch canvas on the 2D context instead of the canvas, so every frame image was 300x150: frames larger than that were cut off, and smaller frames drew pixels of the larger frames before them onto the canvas.
 - Draw the first frame of APNGs on their first play in the standalone browser decoder. `animate()` drew it before its image had decoded, so browsers drew nothing and the frames after it were drawn without its pixels. For APNGs, `render()` and `animate()` now return a Promise that resolves once every frame image has decoded and the first frame is drawn, and rejects on errors in it, and `PNG.load()` resolves after it.
-- Decode a palette index past the last `PLTE` entry as opaque black, as libpng does and the PNG specification requires. `decode()` returned transparent black for it.
-- Ignore a `tRNS` chunk with more entries than the palette on indexed images, as libpng does, instead of applying its alphas.
+- Decode PNGs without an `acTL` chunk before their `IDAT` chunks as static images in the standalone browser decoder, as the PNG spec requires to recognize an APNG. Their `fcTL` and `fdAT` chunks made the constructor throw when there was no `acTL` chunk, and an `acTL` chunk after `IDAT` animated the frames instead of showing the static image.
+- Play the frames an APNG has when its `acTL` chunk counts more in the standalone browser decoder, and show the static image when it counts 0 frames, has a `num_frames` or `num_plays` above 2^31 - 1, or the APNG has no `fcTL` chunk. `animate()` looped over the `num_frames` of `acTL`, so it threw a `TypeError` at the first missing frame: the animation stopped after its first play, or `render()` rejected and drew nothing. APNGs with a `num_plays` above 2^31 - 1 played before and now show the static image, as in Chromium. `animation.frames` now also stops at `num_frames`, as `animate()` already did.
 
 ### [3.1.0] - 06-12-2026
 

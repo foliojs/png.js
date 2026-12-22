@@ -185,6 +185,36 @@ const gray = (image, bitDepth) =>
     return [v, v, v, 255];
   });
 
+describe.each([PNGNode, PNGBrowser])('unpackPaletteIndices', (Ctor) => {
+  test.each([
+    [1, 0],
+    [2, 0],
+    [4, 0],
+    [8, 0],
+    [4, 1],
+  ])(
+    'unpacks %i-bit indices with interlace method %i',
+    (bitDepth, interlace) => {
+      const image = pattern(bitDepth);
+      const palette = Array.from({ length: 1 << bitDepth }, (_, i) => [
+        i,
+        i,
+        i,
+      ]);
+      const png = new Ctor(
+        makeImage({ image, bitDepth, interlace, colorType: 3, palette }),
+      );
+      const pixels = png.decodePixelsSync();
+      const packedRows = pixels.slice();
+
+      expect(png.unpackPaletteIndices(pixels)).toEqual(
+        Uint8Array.from(image.flat()),
+      );
+      expect(pixels).toEqual(packedRows);
+    },
+  );
+});
+
 describe.each([
   ['node', PNGNode],
   ['browser module', PNGBrowser],

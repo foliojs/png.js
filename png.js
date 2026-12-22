@@ -132,6 +132,7 @@ window.PNG = (function () {
       this.animation = null;
       this.text = {};
       let frame = null;
+      let idatSeen = false;
 
       while (true) {
         const chunkStart = this.pos;
@@ -164,10 +165,28 @@ window.PNG = (function () {
             break;
 
           case 'acTL':
+            // To be recognized as an APNG, an acTL chunk must appear before
+            // any IDAT chunk (PNG spec 4.9.1), so one after IDAT is skipped.
+            if (idatSeen) {
+              this.pos += chunkSize;
+              break;
+            }
+
+            var numFrames = this.readUInt32();
+            var numPlays = this.readUInt32();
+
+            // num_frames and num_plays are PNG four-byte unsigned integers,
+            // which are at most 2^31 - 1 (PNG spec 7.1). Like the Rust png
+            // crate, skip an acTL chunk with a larger value, which leaves a
+            // static image.
+            if (numFrames > 0x7fffffff || numPlays > 0x7fffffff) {
+              break;
+            }
+
             // we have an animated PNG
             this.animation = {
-              numFrames: this.readUInt32(),
-              numPlays: this.readUInt32() || Infinity,
+              numFrames,
+              numPlays: numPlays || Infinity,
               frames: [],
             };
             break;
@@ -177,7 +196,17 @@ window.PNG = (function () {
             break;
 
           case 'fcTL':
-            if (frame) {
+            // Without an acTL chunk before the IDAT chunks the image is not an
+            // APNG, so its fcTL and fdAT chunks are skipped like unknown
+            // chunks.
+            if (idatSeen && !this.animation) {
+              this.pos += chunkSize;
+              break;
+            }
+
+            // A second fcTL chunk before IDAT replaces the first, as in
+            // Chromium.
+            if (frame && idatSeen) {
               this.animation.frames.push(frame);
             }
 
@@ -200,6 +229,14 @@ window.PNG = (function () {
 
           case 'IDAT':
           case 'fdAT':
+            if (section === 'IDAT') {
+              idatSeen = true;
+              if (!this.animation) frame = null;
+            } else if (!this.animation) {
+              this.pos += chunkSize;
+              break;
+            }
+
             if (section === 'fdAT') {
               this.pos += 4; // skip sequence number
               chunkSize -= 4;
@@ -272,8 +309,17 @@ window.PNG = (function () {
             break;
 
           case 'IEND':
-            if (frame) {
+            if (frame && this.animation) {
               this.animation.frames.push(frame);
+            }
+
+            // num_frames in acTL must equal the number of fcTL chunks, and 0
+            // is not valid (PNG spec 11.3.6.1). Like Chromium and Firefox,
+            // keep the frames there are, up to num_frames, and show the
+            // static image when that leaves none (13.1).
+            if (this.animation) {
+              this.animation.frames.splice(this.animation.numFrames);
+              if (this.animation.frames.length === 0) this.animation = null;
             }
 
             // we've got everything we need!
@@ -700,7 +746,8 @@ window.PNG = (function () {
 
     animate(ctx) {
       let frameNumber = 0;
-      const { numFrames, frames, numPlays, _stops: stops } = this.animation;
+      const { frames, numPlays, _stops: stops } = this.animation;
+      const numFrames = frames.length;
 
       const doFrame = () => {
         const f = frameNumber++ % numFrames;
